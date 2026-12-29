@@ -1,0 +1,73 @@
+name: Validate Scribing PR
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check target branch
+        run: |
+          if [ "${{ github.base_ref }}" != "spring2027" ]; then
+            echo "::error::Pull requests must target the 'spring2027' branch (currently targeting '${{ github.base_ref }}')."
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate LectureX/LectureX.tex and scribe_ds603 usage
+        id: check_files
+        run: |
+          git fetch origin ${{ github.base_ref }}
+          FILES=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+
+          if [ -z "$FILES" ]; then
+            echo "::error::No changed files found in this pull request."
+            exit 1
+          fi
+
+          MAIN_TEX=""
+
+          while IFS= read -r file; do
+            # Ensure every file is inside a Lecture<number> folder
+            if [[ ! "$file" =~ ^Lecture([0-9]+)/ ]]; then
+              echo "::error::'$file' must be inside a 'LectureX' folder (e.g., Lecture1/Lecture1.tex)."
+              exit 1
+            fi
+
+            LECTURE_NUM="${BASH_REMATCH[1]}"
+
+            # Locate the required LectureX.tex file
+            if [[ "$file" == "Lecture${LECTURE_NUM}/Lecture${LECTURE_NUM}.tex" ]]; then
+              MAIN_TEX="$file"
+            fi
+          done <<< "$FILES"
+
+          if [ -z "$MAIN_TEX" ]; then
+            echo "::error::Missing required main file 'LectureX/LectureX.tex' (e.g., Lecture1/Lecture1.tex)."
+            exit 1
+          fi
+
+          # Check that LectureX.tex includes scribe_ds603 on an uncommented line
+          if ! grep -Eq "^[^%]*\\\\usepackage(\[[^]]*\])?\{([^}]*,)?\s*([^},]*/)?scribe_ds603\s*(,[^}]*)?\}" "$MAIN_TEX"; then
+            echo "::error::'$MAIN_TEX' must include '\\usepackage{scribe_ds603}' (or '\\usepackage{../scribe_ds603}')."
+            exit 1
+          fi
+
+          echo "main_tex=$MAIN_TEX" >> "$GITHUB_OUTPUT"
+          echo "✅ Target branch, LectureX/LectureX.tex, and 'scribe_ds603.sty' usage validated!"
+
+      - name: Compile LaTeX document
+        uses: xu-cheng/latex-action@v3
+        with:
+          root_file: ${{ steps.check_files.outputs.main_tex }}
+          working_directory: ${{ github.workspace }}
+          latexmk_use_xelatex: false
+          args: -pdf -interaction=nonstopmode -halt-on-error -file-line-error
+        env:
+          TEXINPUTS: ".:${{ github.workspace }}//:"
